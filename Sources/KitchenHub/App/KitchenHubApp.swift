@@ -22,14 +22,14 @@ struct KitchenHubApp: App {
         WindowGroup {
             DashboardView()
                 .environmentObject(appState)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(.light)
                 #if os(iOS)
                 .statusBar(hidden: true)
                 .onAppear {
                     UIApplication.shared.isIdleTimerDisabled = true
                 }
                 #elseif os(macOS)
-                // Exact iPad 2017 (9.7" 4:3 Landscape) proportions for Mac preview!
+                // Exact iPad 2017 (9.7" 4:3 Landscape) proportions
                 .frame(minWidth: 1024, idealWidth: 1024, minHeight: 768, idealHeight: 768)
                 #endif
         }

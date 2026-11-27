@@ -6,13 +6,19 @@ import UIKit
 
 @MainActor
 final class AppState: ObservableObject {
-    // MARK: - Navigation / Sheets
-    @Published var selectedRightTab: RightPanelTab = .shopping
-    @Published var calendarViewMode: CalendarViewMode = .today
-    @Published var showTimersSheet: Bool = false
+    // MARK: - Navigation & Overlays
+    @Published var selectedSection: HubSection = .today
+    @Published var calendarViewMode: CalendarViewMode = .threeDays
     @Published var showConverterSheet: Bool = false
     @Published var showSettingsSheet: Bool = false
     @Published var showWeatherSheet: Bool = false
+    @Published var showQuickNoteSheet: Bool = false
+    @Published var isAmbientModeActive: Bool = false
+
+    // MARK: - Family Identity
+    @Published var familyName: String = "Familia Díaz" {
+        didSet { saveSettings() }
+    }
 
     // MARK: - Clock & Connectivity
     @Published var now: Date = Date()
@@ -31,15 +37,10 @@ final class AppState: ObservableObject {
         didSet { saveCalendarAccounts() }
     }
     @Published var events: [FamilyCalendarEvent] = []
+    @Published var calendarStatuses: [UUID: String] = [:]
     @Published var calendarLoading: Bool = false
-    @Published var showDemoCalendarEvents: Bool = false {
-        didSet {
-            saveSettings()
-            Task { await refreshCalendar() }
-        }
-    }
 
-    // MARK: - Shopping List (DOC SUPER Sync)
+    // MARK: - Shopping List (DOC SUPER Bidirectional Sync)
     @Published var shoppingApiUrl: String = "https://superopti-ar.vercel.app" {
         didSet { saveSettings() }
     }
@@ -49,7 +50,12 @@ final class AppState: ObservableObject {
     @Published var shoppingSyncing: Bool = false
     @Published var shoppingLastSynced: Date? = nil
     @Published var shoppingSyncError: String? = nil
+    @Published var catalogResults: [UnifiedProduct] = []
+    @Published var isSearchingCatalog: Bool = false
+    @Published var activeCatalogQuery: String = ""
+    @Published var catalogSearchError: String? = nil
     private var lastLocalShoppingWrite: Date = .distantPast
+    private var catalogSearchTask: Task<Void, Never>?
 
     // MARK: - Kitchen Timers
     @Published var timers: [KitchenTimer] = []
@@ -67,17 +73,32 @@ final class AppState: ObservableObject {
         didSet { saveWeeklyMenu() }
     }
 
-    // MARK: - Sticky Notes (Post-its)
+    // MARK: - Sticky Notes (Family Notepad)
     @Published var stickyNotes: [StickyNote] = [] {
         didSet { saveStickyNotes() }
     }
 
-    // MARK: - Household Routines
+    // MARK: - Household Routines (Hearth / Sense inspired)
     @Published var routines: [HouseholdRoutine] = [] {
         didSet { saveRoutines() }
     }
 
-    // MARK: - Night Mode
+    // MARK: - Night Mode & Inactivity Care (3-level system)
+    @Published var autoReturnHomeEnabled: Bool = true {
+        didSet { saveSettings() }
+    }
+    @Published var autoReturnMinutes: Int = 3 {
+        didSet { saveSettings() }
+    }
+    @Published var daytimeIdleMode: DaytimeIdleMode = .dimDashboard {
+        didSet { saveSettings(); evaluateInactivity() }
+    }
+    @Published var daytimeIdleMinutes: Int = 15 {
+        didSet { saveSettings() }
+    }
+    @Published var isDaytimeDimmed: Bool = false
+    private var lastInteractionDate: Date = Date()
+
     @Published var nightModeEnabled: Bool = true {
         didSet { saveSettings(); evaluateNightMode() }
     }
@@ -114,14 +135,54 @@ final class AppState: ObservableObject {
         startLoops()
     }
 
+    // MARK: - Greeting Helper
+    var greetingText: String {
+        let hour = Calendar.current.component(.hour, from: now)
+        if hour < 12 { return "Buen día," }
+        if hour < 20 { return "Buenas tardes," }
+        return "Buenas noches,"
+    }
+
+    var todayEventsCount: Int {
+        let cal = Calendar.current
+        let start = cal.startOfDay(for: now)
+        let end = cal.date(byAdding: .day, value: 1, to: start) ?? now
+        return events.filter { $0.startDate < end && $0.endDate > start }.count
+    }
+
+    var pendingShoppingCount: Int {
+        cart.filter { !checkedItemIds.contains($0.product.id) }.count
+    }
+
+    var completedStarsCount: Int {
+        routines.filter { $0.isCompleted }.reduce(0) { $0 + $1.stars }
+    }
+
+    var todayMealSummary: String {
+        let plan = weeklyMenu[WeekdayKey.today] ?? DayMealPlan()
+        let hour = Calendar.current.component(.hour, from: now)
+        if hour < 15, !plan.lunch.isEmpty {
+            return plan.lunch
+        }
+        if !plan.dinner.isEmpty {
+            return plan.dinner
+        }
+        if !plan.lunch.isEmpty {
+            return plan.lunch
+        }
+        return "Menú"
+    }
+
+    private var lastMinuteTick: Int = -1
+
     // MARK: - Loops & Lifecycle
     private func setupNetworkMonitor() {
         networkMonitor.onReconnect = { [weak self] in
+            guard let strongSelf = self else { return }
             Task { @MainActor in
-                guard let self = self else { return }
-                self.isOnline = true
-                self.showToast("Wi-Fi reconectado · Sincronizando...")
-                await self.refreshAll()
+                strongSelf.isOnline = true
+                strongSelf.showToast("Wi-Fi reconectado · Sincronizando...")
+                await strongSelf.refreshAll()
             }
         }
         Task { @MainActor in
@@ -132,7 +193,6 @@ final class AppState: ObservableObject {
     }
 
     private func startLoops() {
-        // 1-second tick for clock, timers, night mode, and routine resets
         secondTimer?.invalidate()
         secondTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let strongSelf = self else { return }
@@ -141,12 +201,10 @@ final class AppState: ObservableObject {
             }
         }
 
-        // Initial load
         Task {
             await refreshAll()
         }
 
-        // Shopping sync every 8 seconds
         shoppingPollTask = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
@@ -156,7 +214,6 @@ final class AppState: ObservableObject {
             }
         }
 
-        // Calendar sync every 5 minutes
         calendarPollTask = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 300_000_000_000)
@@ -164,7 +221,6 @@ final class AppState: ObservableObject {
             }
         }
 
-        // Weather sync every 20 minutes
         weatherPollTask = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_200_000_000_000)
@@ -174,10 +230,78 @@ final class AppState: ObservableObject {
     }
 
     private func onSecondTick() {
-        now = Date()
-        tickTimers()
-        evaluateNightMode()
-        checkRoutineResetsIfNeeded()
+        let current = Date()
+        let hasRunningTimer = timers.contains { $0.isRunning }
+        if hasRunningTimer {
+            tickTimers()
+        }
+
+        // Only publish `now` when the minute changes (saves ~90% CPU/heat on iPad 2017 running 24/7!)
+        let minute = Calendar.current.component(.minute, from: current)
+        if minute != lastMinuteTick {
+            lastMinuteTick = minute
+            now = current
+            evaluateNightMode()
+            evaluateInactivity()
+            checkRoutineResetsIfNeeded()
+        }
+    }
+
+    // MARK: - 3-Level Inactivity & Screen Care
+    func registerUserInteraction() {
+        lastInteractionDate = Date()
+        if isDaytimeDimmed {
+            setDaytimeDimmed(false)
+        }
+    }
+
+    private func evaluateInactivity() {
+        guard !isNightModeActive, !hasRingingTimer else { return }
+        let idleSeconds = now.timeIntervalSince(lastInteractionDate)
+
+        // Level 1: Auto-return to Hoy after N minutes of inactivity
+        if autoReturnHomeEnabled && idleSeconds >= Double(autoReturnMinutes * 60) {
+            let hasImminentTimer = (selectedSection == .timers) && timers.contains { $0.isRunning && $0.remainingSeconds <= 60 }
+            if !hasImminentTimer {
+                if showConverterSheet { showConverterSheet = false }
+                if showSettingsSheet { showSettingsSheet = false }
+                if showWeatherSheet { showWeatherSheet = false }
+                if showQuickNoteSheet { showQuickNoteSheet = false }
+                if selectedSection != .today {
+                    selectedSection = .today
+                }
+            }
+        }
+
+        // Level 2: Daytime screen care after M minutes of inactivity
+        if idleSeconds >= Double(daytimeIdleMinutes * 60) {
+            switch daytimeIdleMode {
+            case .dimDashboard:
+                setDaytimeDimmed(true)
+            case .ambientFrame:
+                if !isAmbientModeActive {
+                    isAmbientModeActive = true
+                }
+            case .none:
+                setDaytimeDimmed(false)
+            }
+        } else {
+            setDaytimeDimmed(false)
+        }
+    }
+
+    private func setDaytimeDimmed(_ dimmed: Bool) {
+        guard isDaytimeDimmed != dimmed else { return }
+        isDaytimeDimmed = dimmed
+        #if os(iOS)
+        if dimmed {
+            if savedBrightness == nil { savedBrightness = UIScreen.main.brightness }
+            UIScreen.main.brightness = min(UIScreen.main.brightness, 0.55)
+        } else if !isNightModeActive, let prev = savedBrightness {
+            UIScreen.main.brightness = prev
+            savedBrightness = nil
+        }
+        #endif
     }
 
     func refreshAll() async {
@@ -197,7 +321,7 @@ final class AppState: ObservableObject {
             let snapshot = try await weatherService.fetchWeather(for: location)
             self.weather = snapshot
         } catch {
-            // Keep previous snapshot if offline
+            // Keep cached snapshot if offline
         }
     }
 
@@ -208,24 +332,25 @@ final class AppState: ObservableObject {
 
         let activeAccounts = calendarAccounts.filter { $0.isEnabled && !$0.icsURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if activeAccounts.isEmpty {
-            self.events = showDemoCalendarEvents ? Self.makeDemoEvents() : []
+            self.events = []
+            self.calendarStatuses = [:]
             return
         }
 
-        let fetched = await calendarService.fetchEvents(for: activeAccounts, windowDays: 10)
-        self.events = fetched
+        let output = await calendarService.fetchEvents(for: activeAccounts, windowDays: 14)
+        self.events = output.events
+        self.calendarStatuses = output.statusByAccount
     }
 
     var nextUpcomingEvent: FamilyCalendarEvent? {
         let current = now
-        // Prioritize event happening right now, otherwise next event starting after now
         if let ongoing = events.first(where: { !$0.isAllDay && $0.startDate <= current && $0.endDate > current }) {
             return ongoing
         }
         return events.first(where: { $0.startDate > current })
     }
 
-    // MARK: - Shopping Actions (DOC SUPER Bidirectional Sync)
+    // MARK: - Shopping Actions (DOC SUPER Sync)
     func refreshShopping(silent: Bool = false) async {
         if !silent { shoppingSyncing = true }
         defer { if !silent { shoppingSyncing = false } }
@@ -265,12 +390,6 @@ final class AppState: ObservableObject {
         pushShoppingChanges()
     }
 
-    func removeShoppingItem(_ productId: String) {
-        cart.removeAll { $0.product.id == productId }
-        checkedItemIds.remove(productId)
-        pushShoppingChanges()
-    }
-
     func clearCheckedItems() {
         let checked = checkedItemIds
         guard !checked.isEmpty else { return }
@@ -281,22 +400,59 @@ final class AppState: ObservableObject {
     }
 
     func addFrequentProduct(_ item: ShoppingFrequentItem) {
-        if let idx = cart.firstIndex(where: { $0.product.id == item.product.id }) {
-            cart[idx].quantity += max(1, item.defaultQuantity)
-            checkedItemIds.remove(item.product.id)
+        addCatalogProduct(item.product, defaultQty: max(1, item.defaultQuantity))
+    }
+
+    func addCatalogProduct(_ product: UnifiedProduct, defaultQty: Int = 1) {
+        if let idx = cart.firstIndex(where: { $0.product.id == product.id }) {
+            cart[idx].quantity += defaultQty
+            checkedItemIds.remove(product.id)
         } else {
-            cart.insert(ShoppingCartItem(product: item.product, quantity: max(1, item.defaultQuantity)), at: 0)
-            checkedItemIds.remove(item.product.id)
+            cart.insert(ShoppingCartItem(product: product, quantity: defaultQty), at: 0)
+            checkedItemIds.remove(product.id)
         }
         pushShoppingChanges()
-        showToast("Agregado: \(item.product.name)")
+        showToast("Agregado: \(product.name)")
+    }
+
+    func quantityInCart(for productId: String) -> Int {
+        cart.first(where: { $0.product.id == productId })?.quantity ?? 0
+    }
+
+    func searchCatalog(query: String) {
+        let clean = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        catalogSearchTask?.cancel()
+        guard !clean.isEmpty else {
+            catalogResults = []
+            activeCatalogQuery = ""
+            catalogSearchError = nil
+            isSearchingCatalog = false
+            return
+        }
+
+        activeCatalogQuery = clean
+        isSearchingCatalog = true
+        catalogSearchError = nil
+
+        catalogSearchTask = Task {
+            do {
+                let products = try await shoppingService.searchProducts(baseURL: shoppingApiUrl, query: clean)
+                guard !Task.isCancelled else { return }
+                self.catalogResults = products
+                self.isSearchingCatalog = false
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.catalogResults = []
+                self.catalogSearchError = "No se pudo consultar el catálogo ahora"
+                self.isSearchingCatalog = false
+            }
+        }
     }
 
     func addQuickShoppingItem(name: String, quantity: Int = 1) {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
 
-        // If it already matches an existing frequent item by name, reuse its full UnifiedProduct (with supermarket offers!)
         if let matchFreq = frequentItems.first(where: { $0.product.name.localizedCaseInsensitiveContains(clean) }) {
             if let idx = cart.firstIndex(where: { $0.product.id == matchFreq.product.id }) {
                 cart[idx].quantity += quantity
@@ -309,7 +465,6 @@ final class AppState: ObservableObject {
             return
         }
 
-        // If already in cart by name, increment quantity
         if let idx = cart.firstIndex(where: { $0.product.name.caseInsensitiveCompare(clean) == .orderedSame }) {
             cart[idx].quantity += quantity
             checkedItemIds.remove(cart[idx].product.id)
@@ -340,7 +495,7 @@ final class AppState: ObservableObject {
             }
         }
         pushShoppingChanges()
-        showToast("\(cleanList.count) ingredientes enviados a Compras")
+        showToast("\(cleanList.count) ingredientes enviados a DOC SUPER")
     }
 
     private func pushShoppingChanges() {
@@ -351,7 +506,7 @@ final class AppState: ObservableObject {
 
         Task {
             do {
-                let saved = try await shoppingService.pushState(
+                _ = try await shoppingService.pushState(
                     baseURL: shoppingApiUrl,
                     cart: currentCart,
                     checkedItemIds: currentChecked,
@@ -359,8 +514,6 @@ final class AppState: ObservableObject {
                 )
                 self.shoppingLastSynced = Date()
                 self.shoppingSyncError = nil
-                // Sync server timestamp
-                _ = saved
             } catch {
                 self.shoppingSyncError = "Error al guardar en DOC SUPER"
             }
@@ -370,8 +523,7 @@ final class AppState: ObservableObject {
     // MARK: - Kitchen Timers
     func startTimer(label: String, totalSeconds: Int) {
         guard totalSeconds > 0 else { return }
-        let timer = KitchenTimer(label: label, totalSeconds: totalSeconds, isRunning: true)
-        timers.append(timer)
+        timers.append(KitchenTimer(label: label, totalSeconds: totalSeconds, isRunning: true))
         showToast("Timer iniciado: \(label)")
     }
 
@@ -398,11 +550,9 @@ final class AppState: ObservableObject {
     }
 
     func stopAllRingingTimers() {
-        for i in timers.indices {
-            if timers[i].isRinging {
-                timers[i].isRinging = false
-                timers[i].isRunning = false
-            }
+        for i in timers.indices where timers[i].isRinging {
+            timers[i].isRinging = false
+            timers[i].isRunning = false
         }
         timers.removeAll { $0.remainingSeconds == 0 }
         TimerSoundService.shared.stopAlarm()
@@ -452,7 +602,7 @@ final class AppState: ObservableObject {
         for i in routines.indices {
             guard routines[i].isCompleted, let last = routines[i].lastCompletedAt else { continue }
             switch routines[i].frequency {
-            case .daily:
+            case .morning, .evening, .daily:
                 if !cal.isDateInToday(last) {
                     routines[i].isCompleted = false
                     routines[i].lastCompletedAt = nil
@@ -468,9 +618,7 @@ final class AppState: ObservableObject {
                 }
             }
         }
-        if changed {
-            saveRoutines()
-        }
+        if changed { saveRoutines() }
     }
 
     // MARK: - Night Mode
@@ -494,12 +642,9 @@ final class AppState: ObservableObject {
             return
         }
         let hour = Calendar.current.component(.hour, from: now)
-        let inWindow: Bool
-        if nightStartHour > nightEndHour {
-            inWindow = (hour >= nightStartHour || hour < nightEndHour)
-        } else {
-            inWindow = (hour >= nightStartHour && hour < nightEndHour)
-        }
+        let inWindow = nightStartHour > nightEndHour
+            ? (hour >= nightStartHour || hour < nightEndHour)
+            : (hour >= nightStartHour && hour < nightEndHour)
         setNightModeActive(inWindow && !hasRingingTimer)
     }
 
@@ -508,9 +653,7 @@ final class AppState: ObservableObject {
         isNightModeActive = active
         #if os(iOS)
         if active {
-            if savedBrightness == nil {
-                savedBrightness = UIScreen.main.brightness
-            }
+            if savedBrightness == nil { savedBrightness = UIScreen.main.brightness }
             UIScreen.main.brightness = 0.05
         } else if let prev = savedBrightness {
             UIScreen.main.brightness = prev
@@ -519,46 +662,59 @@ final class AppState: ObservableObject {
         #endif
     }
 
-    // MARK: - Toast Helper
+    // MARK: - Toast
     func showToast(_ message: String) {
         statusToast = message
         Task {
-            try? await Task.sleep(nanoseconds: 2_800_000_000)
+            try? await Task.sleep(nanoseconds: 2_600_000_000)
             if statusToast == message {
                 statusToast = nil
             }
         }
     }
 
-    // MARK: - Persistence
+    // MARK: - Persistence (v3 clean slate: zero demo data)
     private enum Keys {
+        static let familyName = "kh.familyName.v2"
         static let calendarAccounts = "kh.calendarAccounts.v1"
         static let shoppingApiUrl = "kh.shoppingApiUrl.v1"
         static let manualCity = "kh.manualCity.v1"
-        static let showDemoCal = "kh.showDemoCal.v1"
-        static let weeklyMenu = "kh.weeklyMenu.v1"
-        static let stickyNotes = "kh.stickyNotes.v1"
-        static let routines = "kh.routines.v1"
+        static let weeklyMenu = "kh.weeklyMenu.v3"
+        static let stickyNotes = "kh.stickyNotes.v3"
+        static let routines = "kh.routines.v3"
         static let nightEnabled = "kh.nightEnabled.v1"
         static let nightStart = "kh.nightStart.v1"
         static let nightEnd = "kh.nightEnd.v1"
+        static let autoReturnEnabled = "kh.autoReturnEnabled.v1"
+        static let autoReturnMins = "kh.autoReturnMins.v1"
+        static let daytimeIdleMode = "kh.daytimeIdleMode.v1"
+        static let daytimeIdleMins = "kh.daytimeIdleMins.v1"
     }
 
     private func loadAllPersistedData() {
         let ud = UserDefaults.standard
+        if let name = ud.string(forKey: Keys.familyName), !name.isEmpty {
+            familyName = name
+        }
         if let url = ud.string(forKey: Keys.shoppingApiUrl), !url.isEmpty {
             shoppingApiUrl = url
         }
         manualCity = ud.string(forKey: Keys.manualCity) ?? ""
-        if ud.object(forKey: Keys.showDemoCal) != nil {
-            showDemoCalendarEvents = ud.bool(forKey: Keys.showDemoCal)
-        } else {
-            showDemoCalendarEvents = true
-        }
         if ud.object(forKey: Keys.nightEnabled) != nil {
             nightModeEnabled = ud.bool(forKey: Keys.nightEnabled)
             nightStartHour = ud.integer(forKey: Keys.nightStart)
             nightEndHour = ud.integer(forKey: Keys.nightEnd)
+        }
+        if ud.object(forKey: Keys.autoReturnEnabled) != nil {
+            autoReturnHomeEnabled = ud.bool(forKey: Keys.autoReturnEnabled)
+            autoReturnMinutes = max(1, ud.integer(forKey: Keys.autoReturnMins))
+        }
+        if let rawIdle = ud.string(forKey: Keys.daytimeIdleMode),
+           let mode = DaytimeIdleMode(rawValue: rawIdle) {
+            daytimeIdleMode = mode
+        }
+        if ud.object(forKey: Keys.daytimeIdleMins) != nil {
+            daytimeIdleMinutes = max(5, ud.integer(forKey: Keys.daytimeIdleMins))
         }
 
         if let data = ud.data(forKey: Keys.calendarAccounts),
@@ -570,39 +726,36 @@ final class AppState: ObservableObject {
            let decoded = try? JSONDecoder().decode([WeekdayKey: DayMealPlan].self, from: data) {
             weeklyMenu = decoded
         } else {
-            weeklyMenu = Self.defaultWeeklyMenu()
+            weeklyMenu = Self.emptyWeeklyMenu()
         }
 
         if let data = ud.data(forKey: Keys.stickyNotes),
            let decoded = try? JSONDecoder().decode([StickyNote].self, from: data) {
             stickyNotes = decoded
         } else {
-            stickyNotes = [
-                StickyNote(text: "¡Bienvenidos a Cocina Hub! Tocá '+' para dejar recados familiares.", author: "Casa", colorHex: "FEF08A")
-            ]
+            stickyNotes = []
         }
 
         if let data = ud.data(forKey: Keys.routines),
            let decoded = try? JSONDecoder().decode([HouseholdRoutine].self, from: data) {
             routines = decoded
         } else {
-            routines = [
-                HouseholdRoutine(title: "Sacar la basura", frequency: .daily),
-                HouseholdRoutine(title: "Poner lavavajillas / ordenar mesada", frequency: .daily),
-                HouseholdRoutine(title: "Revisar stock de leche y pan", frequency: .daily),
-                HouseholdRoutine(title: "Planificar compra semanal en DOC SUPER", frequency: .weekly)
-            ]
+            routines = []
         }
     }
 
     private func saveSettings() {
         let ud = UserDefaults.standard
+        ud.set(familyName, forKey: Keys.familyName)
         ud.set(shoppingApiUrl, forKey: Keys.shoppingApiUrl)
         ud.set(manualCity, forKey: Keys.manualCity)
-        ud.set(showDemoCalendarEvents, forKey: Keys.showDemoCal)
         ud.set(nightModeEnabled, forKey: Keys.nightEnabled)
         ud.set(nightStartHour, forKey: Keys.nightStart)
         ud.set(nightEndHour, forKey: Keys.nightEnd)
+        ud.set(autoReturnHomeEnabled, forKey: Keys.autoReturnEnabled)
+        ud.set(autoReturnMinutes, forKey: Keys.autoReturnMins)
+        ud.set(daytimeIdleMode.rawValue, forKey: Keys.daytimeIdleMode)
+        ud.set(daytimeIdleMinutes, forKey: Keys.daytimeIdleMins)
     }
 
     private func saveCalendarAccounts() {
@@ -629,95 +782,9 @@ final class AppState: ObservableObject {
         }
     }
 
-    // MARK: - Defaults & Demo Events
-    private static func defaultWeeklyMenu() -> [WeekdayKey: DayMealPlan] {
+    private static func emptyWeeklyMenu() -> [WeekdayKey: DayMealPlan] {
         var map: [WeekdayKey: DayMealPlan] = [:]
-        for day in WeekdayKey.allCases {
-            map[day] = DayMealPlan()
-        }
-        map[.lunes] = DayMealPlan(
-            lunch: "Milanesas con puré",
-            lunchIngredients: ["Milanesas", "Papas", "Manteca"],
-            dinner: "Tarta de zapallitos",
-            dinnerIngredients: ["Tapas de tarta", "Zapallitos", "Huevos", "Queso cremoso"]
-        )
-        map[.martes] = DayMealPlan(
-            lunch: "Fideos con salsa bolognesa",
-            lunchIngredients: ["Fideos", "Carne picada", "Puré de tomate"],
-            dinner: "Ensalada César con pollo",
-            dinnerIngredients: ["Pechuga de pollo", "Lechuga", "Queso rallado"]
-        )
-        map[.miercoles] = DayMealPlan(
-            lunch: "Arroz con pollo",
-            lunchIngredients: ["Arroz", "Pollo", "Morrón"],
-            dinner: "Empanadas criollas",
-            dinnerIngredients: ["Tapas de empanadas", "Carne picada", "Cebolla"]
-        )
+        for day in WeekdayKey.allCases { map[day] = DayMealPlan() }
         return map
-    }
-
-    private static func makeDemoEvents() -> [FamilyCalendarEvent] {
-        let cal = Calendar.current
-        let today = cal.startOfDay(for: Date())
-        let nowHour = cal.component(.hour, from: Date())
-        let nextH = min(22, max(9, nowHour + 1))
-
-        func date(dayOffset: Int, hour: Int, minute: Int = 0) -> Date {
-            var comps = cal.dateComponents([.year, .month, .day], from: cal.date(byAdding: .day, value: dayOffset, to: today)!)
-            comps.hour = hour
-            comps.minute = minute
-            return cal.date(from: comps) ?? Date()
-        }
-
-        return [
-            FamilyCalendarEvent(
-                id: "demo-1",
-                title: "Ejemplo: Reunión colegio (cargá tus Google Calendar en Ajustes)",
-                startDate: date(dayOffset: 0, hour: nextH, minute: 0),
-                endDate: date(dayOffset: 0, hour: nextH + 1, minute: 0),
-                isAllDay: false,
-                location: "Colegio",
-                notes: nil,
-                personName: "Mamá",
-                personInitials: "MA",
-                colorHex: "F472B6"
-            ),
-            FamilyCalendarEvent(
-                id: "demo-2",
-                title: "Ejemplo: Turno dentista",
-                startDate: date(dayOffset: 0, hour: min(23, nextH + 2), minute: 30),
-                endDate: date(dayOffset: 0, hour: min(23, nextH + 3), minute: 15),
-                isAllDay: false,
-                location: "Consultorio",
-                notes: nil,
-                personName: "Papá",
-                personInitials: "PA",
-                colorHex: "38BDF8"
-            ),
-            FamilyCalendarEvent(
-                id: "demo-3",
-                title: "Ejemplo: Fútbol / Actividad",
-                startDate: date(dayOffset: 1, hour: 18, minute: 0),
-                endDate: date(dayOffset: 1, hour: 19, minute: 30),
-                isAllDay: false,
-                location: "Club",
-                notes: nil,
-                personName: "Chicos",
-                personInitials: "CH",
-                colorHex: "34D399"
-            ),
-            FamilyCalendarEvent(
-                id: "demo-4",
-                title: "Ejemplo: Almuerzo familiar",
-                startDate: date(dayOffset: 2, hour: 13, minute: 0),
-                endDate: date(dayOffset: 2, hour: 15, minute: 30),
-                isAllDay: false,
-                location: "Casa",
-                notes: nil,
-                personName: "Familia",
-                personInitials: "FA",
-                colorHex: "FBBF24"
-            )
-        ]
     }
 }

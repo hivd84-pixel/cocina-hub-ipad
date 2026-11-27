@@ -12,6 +12,84 @@ struct HouseholdPostResponse: Codable {
     let error: String?
 }
 
+struct ProductSearchAPIResponse: Codable {
+    let products: [UnifiedProduct]
+}
+
+struct HouseholdRubro: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let icon: String
+    let bgHex: String
+    let items: [String]
+
+    static let argentineRubros: [HouseholdRubro] = [
+        HouseholdRubro(
+            id: "desayuno",
+            name: "Desayuno y Mate",
+            icon: "🧉",
+            bgHex: "FDE68A",
+            items: ["Yerba", "Café", "Té", "Mate cocido", "Azúcar", "Edulcorante", "Pan lactal", "Galletitas", "Tostadas", "Galletas de arroz", "Mermelada", "Dulce de leche", "Cacao", "Avena", "Cereales"]
+        ),
+        HouseholdRubro(
+            id: "lacteos",
+            name: "Lácteos y Pastas",
+            icon: "🧀",
+            bgHex: "CFE3FA",
+            items: ["Leche", "Yogur", "Queso cremoso", "Queso untable", "Queso rallado", "Muzzarella", "Manteca", "Crema de leche", "Tapas empanadas", "Tapas tarta", "Ravioles", "Ñoquis", "Postrecito"]
+        ),
+        HouseholdRubro(
+            id: "almacen",
+            name: "Almacén",
+            icon: "🥫",
+            bgHex: "FDF0C9",
+            items: ["Aceite", "Fideos", "Arroz", "Puré de tomate", "Harina", "Pan rallado", "Polenta", "Huevos", "Atún", "Arvejas", "Choclo", "Lentejas", "Sal", "Vinagre", "Mayonesa", "Mostaza", "Ketchup", "Caldos", "Salsa de soja"]
+        ),
+        HouseholdRubro(
+            id: "bebidas",
+            name: "Bebidas",
+            icon: "🥤",
+            bgHex: "E6EFFC",
+            items: ["Agua mineral", "Soda", "Coca Cola", "Gaseosa", "Agua saborizada", "Jugo", "Cerveza", "Vino"]
+        ),
+        HouseholdRubro(
+            id: "frescos",
+            name: "Verduras y Frutas",
+            icon: "🥬",
+            bgHex: "EAF6E7",
+            items: ["Papa", "Batata", "Cebolla", "Tomate", "Morrón", "Lechuga", "Zanahoria", "Zapallito", "Calabaza", "Ajo", "Espinaca", "Rúcula", "Banana", "Manzana", "Naranja", "Limón", "Palta"]
+        ),
+        HouseholdRubro(
+            id: "carnes",
+            name: "Carnes y Fiambres",
+            icon: "🥩",
+            bgHex: "FCE7F3",
+            items: ["Carne picada", "Milanesas", "Pollo", "Pechuga pollo", "Churrasco", "Bondiola", "Merluza", "Jamón cocido", "Queso de máquina", "Salchichas", "Chorizo"]
+        ),
+        HouseholdRubro(
+            id: "congelados",
+            name: "Congelados",
+            icon: "🧊",
+            bgHex: "E7DEFA",
+            items: ["Brócoli congelado", "Espinaca congelada", "Hamburguesas", "Patitas", "Papas congeladas", "Helado"]
+        ),
+        HouseholdRubro(
+            id: "limpieza",
+            name: "Limpieza",
+            icon: "🧼",
+            bgHex: "DCFCE7",
+            items: ["Papel higiénico", "Rollo de cocina", "Servilletas", "Detergente", "Lavandina", "Jabón ropa", "Suavizante", "Quitamanchas", "Limpiador pisos", "Cif", "Limpia vidrios", "Desinfectante", "Bolsas residuo", "Esponja", "Papel aluminio", "Film", "Insecticida"]
+        ),
+        HouseholdRubro(
+            id: "perfumeria",
+            name: "Perfumería",
+            icon: "🧴",
+            bgHex: "F3EEFC",
+            items: ["Shampoo", "Acondicionador", "Jabón tocador", "Pasta dental", "Cepillo dental", "Desodorante", "Alcohol", "Algodón", "Hisopos", "Pañuelos", "Crema corporal", "Repelente", "Protector solar"]
+        )
+    ]
+}
+
 struct HouseholdSharedState: Codable, Equatable {
     var cart: [ShoppingCartItem]
     var checkedItemIds: [String]

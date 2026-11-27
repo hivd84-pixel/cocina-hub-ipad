@@ -1,5 +1,37 @@
 import Foundation
 
+// MARK: - Left Sidebar Navigation (Sense Hub style)
+enum HubSection: String, CaseIterable, Identifiable {
+    case today = "Hoy"
+    case calendar = "Calendario"
+    case shopping = "Compras"
+    case menu = "Menú"
+    case routines = "Rutinas"
+    case timers = "Timers"
+
+    var id: String { rawValue }
+
+    var icon: String {
+        switch self {
+        case .today: return "sun.horizon.fill"
+        case .calendar: return "calendar"
+        case .shopping: return "cart.fill"
+        case .menu: return "fork.knife"
+        case .routines: return "checkmark.circle.fill"
+        case .timers: return "timer"
+        }
+    }
+}
+
+// MARK: - Daytime Inactivity Behavior (iPad 24/7 screen care)
+enum DaytimeIdleMode: String, Codable, CaseIterable, Identifiable {
+    case dimDashboard = "Tablero + brillo suave"
+    case ambientFrame = "Modo Cuadro Ambiental"
+    case none = "Desactivado"
+
+    var id: String { rawValue }
+}
+
 // MARK: - Kitchen Timers
 struct KitchenTimer: Identifiable, Equatable {
     let id: UUID
@@ -54,7 +86,6 @@ enum WeekdayKey: String, CaseIterable, Codable, Identifiable {
     var shortName: String { String(rawValue.prefix(3)) }
 
     static var today: WeekdayKey {
-        // Calendar weekday: 1 = Sunday, 2 = Monday ... 7 = Saturday
         let wd = Calendar.current.component(.weekday, from: Date())
         switch wd {
         case 2: return .lunes
@@ -75,7 +106,7 @@ struct DayMealPlan: Codable, Equatable {
     var dinnerIngredients: [String] = []
 }
 
-// MARK: - Sticky Notes (Post-its)
+// MARK: - Sticky Notes (Family Notepad / Post-its)
 struct StickyNote: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
     var text: String
@@ -84,8 +115,10 @@ struct StickyNote: Identifiable, Codable, Equatable {
     var createdAt: Date = Date()
 }
 
-// MARK: - Household Routines
+// MARK: - Household Routines (Hearth / Sense inspired with stars & assignee)
 enum RoutineFrequency: String, Codable, CaseIterable, Identifiable {
+    case morning = "Mañana"
+    case evening = "Noche"
     case daily = "Diaria"
     case weekly = "Semanal"
     var id: String { rawValue }
@@ -94,26 +127,9 @@ enum RoutineFrequency: String, Codable, CaseIterable, Identifiable {
 struct HouseholdRoutine: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
     var title: String
+    var assignee: String = "Familia"
+    var stars: Int = 1
     var frequency: RoutineFrequency
     var isCompleted: Bool = false
     var lastCompletedAt: Date? = nil
-}
-
-// MARK: - Right Panel Tabs
-enum RightPanelTab: String, CaseIterable, Identifiable {
-    case shopping = "Compras"
-    case menu = "Menú"
-    case notes = "Notas"
-    case routines = "Rutinas"
-
-    var id: String { rawValue }
-
-    var icon: String {
-        switch self {
-        case .shopping: return "cart.fill"
-        case .menu: return "fork.knife"
-        case .notes: return "note.text"
-        case .routines: return "checklist"
-        }
-    }
 }

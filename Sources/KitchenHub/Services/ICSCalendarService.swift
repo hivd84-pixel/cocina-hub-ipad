@@ -1,6 +1,11 @@
 import Foundation
 
-/// Lightweight RFC-5545 .ics parser supporting Google Calendar & Apple iCloud feeds (including basic RRULE expansion).
+struct CalendarFetchOutput {
+    let events: [FamilyCalendarEvent]
+    let statusByAccount: [UUID: String]
+}
+
+/// High-performance RFC-5545 .ics parser optimized for iPad 2017 (2 GB RAM) with reused DateFormatters.
 final class ICSCalendarService {
     private let session: URLSession
 
@@ -11,57 +16,104 @@ final class ICSCalendarService {
         self.session = URLSession(configuration: config)
     }
 
-    func fetchEvents(for accounts: [CalendarAccount], windowDays: Int = 10) async -> [FamilyCalendarEvent] {
+    func fetchEvents(for accounts: [CalendarAccount], windowDays: Int = 14) async -> CalendarFetchOutput {
         let activeAccounts = accounts.filter { $0.isEnabled && !$0.icsURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard !activeAccounts.isEmpty else { return [] }
+        guard !activeAccounts.isEmpty else {
+            return CalendarFetchOutput(events: [], statusByAccount: [:])
+        }
 
         let cal = Calendar.current
         let windowStart = cal.startOfDay(for: Date())
         let windowEnd = cal.date(byAdding: .day, value: windowDays, to: windowStart) ?? Date().addingTimeInterval(Double(windowDays) * 86400)
 
         var allEvents: [FamilyCalendarEvent] = []
-        await withTaskGroup(of: [FamilyCalendarEvent].self) { group in
+        var statuses: [UUID: String] = [:]
+
+        await withTaskGroup(of: (UUID, [FamilyCalendarEvent], String).self) { group in
             for account in activeAccounts {
                 group.addTask {
                     await self.fetchAccountEvents(account: account, windowStart: windowStart, windowEnd: windowEnd)
                 }
             }
-            for await events in group {
+            for await (accId, events, status) in group {
                 allEvents.append(contentsOf: events)
+                statuses[accId] = status
             }
         }
 
-        return allEvents.sorted { lhs, rhs in
-            if lhs.startDate != rhs.startDate {
-                return lhs.startDate < rhs.startDate
-            }
+        let sorted = allEvents.sorted { lhs, rhs in
+            if lhs.startDate != rhs.startDate { return lhs.startDate < rhs.startDate }
             return lhs.title < rhs.title
         }
+        return CalendarFetchOutput(events: sorted, statusByAccount: statuses)
     }
 
-    private func fetchAccountEvents(account: CalendarAccount, windowStart: Date, windowEnd: Date) async -> [FamilyCalendarEvent] {
+    private func fetchAccountEvents(account: CalendarAccount, windowStart: Date, windowEnd: Date) async -> (UUID, [FamilyCalendarEvent], String) {
         var rawURL = account.icsURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if rawURL.lowercased().hasPrefix("webcal://") {
             rawURL = "https://" + rawURL.dropFirst("webcal://".count)
         }
-        guard let url = URL(string: rawURL) else { return [] }
+        guard let url = URL(string: rawURL) else {
+            return (account.id, [], "⚠️ Enlace inválido")
+        }
 
         do {
             let (data, response) = try await session.data(from: url)
             if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                return []
+                return (account.id, [], "⚠️ Error HTTP \(http.statusCode)")
             }
-            guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
-                return []
+            guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1),
+                  text.contains("BEGIN:VCALENDAR") else {
+                return (account.id, [], "⚠️ No es un archivo .ics válido")
             }
-            return parseICS(text: text, account: account, windowStart: windowStart, windowEnd: windowEnd)
+            let parsed = parseICS(text: text, account: account, windowStart: windowStart, windowEnd: windowEnd)
+            return (account.id, parsed, "✓ \(parsed.count) eventos")
         } catch {
-            return []
+            return (account.id, [], "⚠️ Sin conexión al calendario")
         }
     }
 
     private func parseICS(text: String, account: CalendarAccount, windowStart: Date, windowEnd: Date) -> [FamilyCalendarEvent] {
-        // Unfold RFC-5545 folded lines
+        // Reused formatters per parse pass (avoids thousands of allocations on large Google Calendars)
+        let allDayDF = DateFormatter()
+        allDayDF.locale = Locale(identifier: "en_US_POSIX")
+        allDayDF.timeZone = TimeZone.current
+        allDayDF.dateFormat = "yyyyMMdd"
+
+        let utcDF = DateFormatter()
+        utcDF.locale = Locale(identifier: "en_US_POSIX")
+        utcDF.timeZone = TimeZone(secondsFromGMT: 0)
+        utcDF.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+
+        let localDF = DateFormatter()
+        localDF.locale = Locale(identifier: "en_US_POSIX")
+        localDF.dateFormat = "yyyyMMdd'T'HHmmss"
+
+        func parseDate(params: String, value: String) -> (Date, Bool)? {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if params.uppercased().contains("VALUE=DATE") || trimmed.count == 8 {
+                if let d = allDayDF.date(from: String(trimmed.prefix(8))) {
+                    return (d, true)
+                }
+            }
+            if trimmed.hasSuffix("Z") {
+                if let d = utcDF.date(from: trimmed) {
+                    return (d, false)
+                }
+            }
+            if let tzRange = params.range(of: "TZID=", options: .caseInsensitive) {
+                let afterTZ = params[tzRange.upperBound...]
+                let tzId = String(afterTZ.split(separator: ";").first ?? "")
+                localDF.timeZone = TimeZone(identifier: tzId) ?? TimeZone.current
+            } else {
+                localDF.timeZone = TimeZone.current
+            }
+            if let d = localDF.date(from: trimmed) {
+                return (d, false)
+            }
+            return nil
+        }
+
         let normalized = text
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -103,11 +155,11 @@ final class ICSCalendarService {
             if line == "END:VEVENT" {
                 inEvent = false
                 guard status != "CANCELLED", let startInfo = dtStartRaw,
-                      let (startDate, isAllDay) = parseICSDate(params: startInfo.params, value: startInfo.value) else {
+                      let (startDate, isAllDay) = parseDate(params: startInfo.params, value: startInfo.value) else {
                     continue
                 }
                 let endDate: Date
-                if let endInfo = dtEndRaw, let parsedEnd = parseICSDate(params: endInfo.params, value: endInfo.value)?.0 {
+                if let endInfo = dtEndRaw, let parsedEnd = parseDate(params: endInfo.params, value: endInfo.value)?.0 {
                     endDate = parsedEnd
                 } else {
                     endDate = isAllDay ? startDate.addingTimeInterval(86400) : startDate.addingTimeInterval(3600)
@@ -129,7 +181,8 @@ final class ICSCalendarService {
                         rrule: rule,
                         account: account,
                         windowStart: windowStart,
-                        windowEnd: windowEnd
+                        windowEnd: windowEnd,
+                        parseDate: parseDate
                     )
                     results.append(contentsOf: expanded)
                 } else if endDate >= windowStart && startDate <= windowEnd {
@@ -172,49 +225,6 @@ final class ICSCalendarService {
         return results
     }
 
-    private func parseICSDate(params: String, value: String) -> (Date, Bool)? {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        // All-day date: YYYYMMDD
-        if params.uppercased().contains("VALUE=DATE") || trimmed.count == 8 {
-            let df = DateFormatter()
-            df.locale = Locale(identifier: "en_US_POSIX")
-            df.timeZone = TimeZone.current
-            df.dateFormat = "yyyyMMdd"
-            if let d = df.date(from: String(trimmed.prefix(8))) {
-                return (d, true)
-            }
-        }
-
-        // UTC datetime: YYYYMMDDTHHMMSSZ
-        if trimmed.hasSuffix("Z") {
-            let df = DateFormatter()
-            df.locale = Locale(identifier: "en_US_POSIX")
-            df.timeZone = TimeZone(secondsFromGMT: 0)
-            df.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-            if let d = df.date(from: trimmed) {
-                return (d, false)
-            }
-        }
-
-        // Local or TZID datetime: YYYYMMDDTHHMMSS
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        df.dateFormat = "yyyyMMdd'T'HHmmss"
-        if let tzRange = params.range(of: "TZID=", options: .caseInsensitive) {
-            let afterTZ = params[tzRange.upperBound...]
-            let tzId = String(afterTZ.split(separator: ";").first ?? "")
-            df.timeZone = TimeZone(identifier: tzId) ?? TimeZone.current
-        } else {
-            df.timeZone = TimeZone.current
-        }
-
-        if let d = df.date(from: trimmed) {
-            return (d, false)
-        }
-        return nil
-    }
-
     private func expandRecurrence(
         uid: String,
         title: String,
@@ -226,7 +236,8 @@ final class ICSCalendarService {
         rrule: String,
         account: CalendarAccount,
         windowStart: Date,
-        windowEnd: Date
+        windowEnd: Date,
+        parseDate: (String, String) -> (Date, Bool)?
     ) -> [FamilyCalendarEvent] {
         var ruleMap: [String: String] = [:]
         for pair in rrule.split(separator: ";") {
@@ -238,7 +249,7 @@ final class ICSCalendarService {
 
         guard let freq = ruleMap["FREQ"] else { return [] }
         let interval = max(1, Int(ruleMap["INTERVAL"] ?? "1") ?? 1)
-        let untilDate: Date? = ruleMap["UNTIL"].flatMap { parseICSDate(params: "", value: $0)?.0 }
+        let untilDate: Date? = ruleMap["UNTIL"].flatMap { parseDate("", $0)?.0 }
         let effectiveEnd = untilDate.map { min($0, windowEnd) } ?? windowEnd
         let duration = max(0, end.timeIntervalSince(start))
         let cal = Calendar.current
@@ -247,7 +258,6 @@ final class ICSCalendarService {
         var cursor = start
         var safety = 0
 
-        // Fast-forward cursor near windowStart for old recurring series
         if cursor < windowStart {
             switch freq {
             case "DAILY":
@@ -284,7 +294,6 @@ final class ICSCalendarService {
         while cursor <= effectiveEnd && safety < 60 {
             safety += 1
             if freq == "WEEKLY", let allowedDays = byDaySet, !allowedDays.isEmpty {
-                // Check each day in cursor's week
                 for offset in 0..<7 {
                     if let candidate = cal.date(byAdding: .day, value: offset, to: cursor) {
                         let wd = cal.component(.weekday, from: candidate)

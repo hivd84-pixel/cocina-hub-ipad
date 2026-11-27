@@ -16,61 +16,73 @@ struct WeeklyMenuView: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
-            // Weekday selector pills
-            HStack(spacing: 4) {
+        VStack(spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Planificador de Menú Semanal")
+                        .font(.system(size: 24, weight: .bold))
+                        .foregroundColor(SenseTheme.ink)
+                    Text("Organizá almuerzo y cena y mandá los ingredientes directo a tu DOC SUPER")
+                        .font(.system(size: 14))
+                        .foregroundColor(SenseTheme.inkSoft)
+                }
+                Spacer()
+            }
+
+            // Weekday pills
+            HStack(spacing: 8) {
                 ForEach(WeekdayKey.allCases) { day in
                     let isSel = selectedDay == day
                     let isToday = WeekdayKey.today == day
                     Button {
                         selectedDay = day
                     } label: {
-                        VStack(spacing: 2) {
-                            Text(day.shortName)
-                                .font(.system(size: 13, weight: .heavy))
+                        VStack(spacing: 3) {
+                            Text(day.rawValue)
+                                .font(.system(size: 14, weight: .bold))
                             if isToday {
                                 Circle()
-                                    .fill(isSel ? Color.black : HubTheme.accentWarm)
-                                    .frame(width: 5, height: 5)
+                                    .fill(isSel ? Color.white : SenseTheme.starGold)
+                                    .frame(width: 6, height: 6)
                             }
                         }
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .foregroundColor(isSel ? .black : HubTheme.textSecondary)
-                        .background(isSel ? HubTheme.accent : HubTheme.surfaceElevated)
-                        .cornerRadius(11)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .foregroundColor(isSel ? .white : SenseTheme.inkSoft)
+                        .background(isSel ? SenseTheme.inkDeep : SenseTheme.paper)
+                        .cornerRadius(14)
                     }
                     .buttonStyle(.plain)
                 }
             }
 
-            ScrollView {
-                VStack(spacing: 12) {
-                    MealCardView(
-                        title: "Almuerzo",
-                        icon: "sun.max.fill",
-                        iconColor: HubTheme.accentWarm,
-                        dishName: currentPlan.lunch,
-                        ingredients: currentPlan.lunchIngredients,
-                        onEdit: { editingSlot = .lunch },
-                        onSendToShopping: {
-                            appState.sendIngredientsToShopping(currentPlan.lunchIngredients)
-                        }
-                    )
+            HStack(spacing: 16) {
+                SenseMealCardView(
+                    title: "Almuerzo",
+                    icon: "sun.max.fill",
+                    badgeBg: SenseTheme.kpiAmberBg,
+                    badgeFg: SenseTheme.kpiAmberFg,
+                    dishName: currentPlan.lunch,
+                    ingredients: currentPlan.lunchIngredients,
+                    onEdit: { editingSlot = .lunch },
+                    onSendToShopping: { appState.sendIngredientsToShopping(currentPlan.lunchIngredients) }
+                )
 
-                    MealCardView(
-                        title: "Cena",
-                        icon: "moon.stars.fill",
-                        iconColor: HubTheme.accent,
-                        dishName: currentPlan.dinner,
-                        ingredients: currentPlan.dinnerIngredients,
-                        onEdit: { editingSlot = .dinner },
-                        onSendToShopping: {
-                            appState.sendIngredientsToShopping(currentPlan.dinnerIngredients)
-                        }
-                    )
-                }
+                SenseMealCardView(
+                    title: "Cena",
+                    icon: "moon.stars.fill",
+                    badgeBg: SenseTheme.kpiPurpleBg,
+                    badgeFg: SenseTheme.kpiPurpleFg,
+                    dishName: currentPlan.dinner,
+                    ingredients: currentPlan.dinnerIngredients,
+                    onEdit: { editingSlot = .dinner },
+                    onSendToShopping: { appState.sendIngredientsToShopping(currentPlan.dinnerIngredients) }
+                )
             }
+
+            Spacer()
         }
+        .padding(20)
+        .senseCard(background: SenseTheme.white, cornerRadius: 22)
         .sheet(item: $editingSlot) { slot in
             EditMealSheet(
                 day: selectedDay,
@@ -92,57 +104,73 @@ struct WeeklyMenuView: View {
     }
 }
 
-struct MealCardView: View {
+struct SenseMealCardView: View {
     let title: String
     let icon: String
-    let iconColor: Color
+    let badgeBg: Color
+    let badgeFg: Color
     let dishName: String
     let ingredients: [String]
     let onEdit: () -> Void
     let onSendToShopping: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Label(title.uppercased(), systemImage: icon)
-                    .font(.system(size: 13, weight: .black))
-                    .foregroundColor(iconColor)
+                    .font(.system(size: 12, weight: .black))
+                    .foregroundColor(badgeFg)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(badgeBg)
+                    .cornerRadius(999)
                 Spacer()
                 Button(action: onEdit) {
                     Label("Editar", systemImage: "pencil")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundColor(HubTheme.textPrimary)
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundColor(SenseTheme.ink)
                         .padding(.horizontal, 12)
-                        .frame(minHeight: 38)
-                        .background(HubTheme.background)
+                        .frame(height: 36)
+                        .background(SenseTheme.white)
                         .cornerRadius(10)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(SenseTheme.hairline, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
             }
 
             Text(dishName.isEmpty ? "Sin definir (tocá Editar)" : dishName)
-                .font(.system(size: 20, weight: .bold))
-                .foregroundColor(dishName.isEmpty ? HubTheme.textSecondary : HubTheme.textPrimary)
+                .font(.system(size: 22, weight: .bold))
+                .foregroundColor(dishName.isEmpty ? SenseTheme.inkMuted : SenseTheme.ink)
 
             if !ingredients.isEmpty {
-                Text("Ingredientes: " + ingredients.joined(separator: ", "))
-                    .font(.system(size: 14))
-                    .foregroundColor(HubTheme.textSecondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("INGREDIENTES")
+                        .font(.system(size: 11, weight: .heavy))
+                        .foregroundColor(SenseTheme.inkMuted)
+                    Text(ingredients.joined(separator: " · "))
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundColor(SenseTheme.inkSoft)
+                }
+
+                Spacer()
 
                 Button(action: onSendToShopping) {
-                    Label("Mandar ingredientes a Compras", systemImage: "cart.badge.plus")
+                    Label("Mandar a Compras (DOC SUPER)", systemImage: "cart.badge.plus")
                         .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(.black)
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(HubTheme.success)
-                        .cornerRadius(12)
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                        .background(SenseTheme.positive)
+                        .cornerRadius(14)
                 }
                 .buttonStyle(.plain)
+            } else {
+                Spacer()
             }
         }
-        .padding(14)
-        .background(HubTheme.surfaceElevated)
-        .cornerRadius(16)
+        .padding(18)
+        .frame(maxWidth: .infinity, minHeight: 260, alignment: .topLeading)
+        .background(SenseTheme.paper)
+        .cornerRadius(18)
     }
 }
 
@@ -166,42 +194,44 @@ struct EditMealSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("\(day.rawValue) · \(slotTitle)")
                 .font(.system(size: 24, weight: .bold))
-                .foregroundColor(HubTheme.textPrimary)
+                .foregroundColor(SenseTheme.ink)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Plato")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(HubTheme.textSecondary)
+                    .foregroundColor(SenseTheme.inkSoft)
                 TextField("Ej: Milanesas con ensalada", text: $dishText)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 18))
+                    .font(.system(size: 17))
                     .padding(14)
-                    .background(HubTheme.surfaceElevated)
-                    .foregroundColor(HubTheme.textPrimary)
+                    .background(SenseTheme.white)
+                    .foregroundColor(SenseTheme.ink)
                     .cornerRadius(12)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(SenseTheme.hairline, lineWidth: 1))
             }
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Ingredientes (separados por coma)")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(HubTheme.textSecondary)
+                    .foregroundColor(SenseTheme.inkSoft)
                 TextField("Ej: Milanesas, Lechuga, Tomate", text: $ingredientsText)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 18))
+                    .font(.system(size: 17))
                     .padding(14)
-                    .background(HubTheme.surfaceElevated)
-                    .foregroundColor(HubTheme.textPrimary)
+                    .background(SenseTheme.white)
+                    .foregroundColor(SenseTheme.ink)
                     .cornerRadius(12)
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(SenseTheme.hairline, lineWidth: 1))
             }
 
             Spacer()
 
             HStack(spacing: 12) {
                 Button("Cancelar") { dismiss() }
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundColor(HubTheme.textSecondary)
-                    .frame(maxWidth: .infinity, minHeight: 54)
-                    .background(HubTheme.surfaceElevated)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(SenseTheme.inkSoft)
+                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .background(SenseTheme.surfaceMuted)
                     .cornerRadius(14)
                     .buttonStyle(.plain)
 
@@ -213,16 +243,16 @@ struct EditMealSheet: View {
                     onSave(dishText.trimmingCharacters(in: .whitespacesAndNewlines), parsed)
                     dismiss()
                 }
-                .font(.system(size: 17, weight: .black))
-                .foregroundColor(.black)
-                .frame(maxWidth: .infinity, minHeight: 54)
-                .background(HubTheme.accent)
+                .font(.system(size: 16, weight: .black))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity, minHeight: 50)
+                .background(SenseTheme.inkDeep)
                 .cornerRadius(14)
                 .buttonStyle(.plain)
             }
         }
         .padding(24)
         .frame(minWidth: 500, minHeight: 340)
-        .background(HubTheme.background)
+        .background(SenseTheme.canvas)
     }
 }
