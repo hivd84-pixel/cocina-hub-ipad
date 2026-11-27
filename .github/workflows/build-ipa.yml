@@ -1,0 +1,48 @@
+name: Build iPad IPA (Unsigned)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned iPadOS app (iPadOS 15+)
+        run: |
+          xcodebuild \
+            -project CocinaHub.xcodeproj \
+            -scheme CocinaHub \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build \
+            CONFIGURATION_BUILD_DIR="$PWD/build_ios"
+
+      - name: Package CocinaHub-iPad.ipa
+        run: |
+          rm -rf Payload CocinaHub-iPad.ipa
+          mkdir -p Payload
+          cp -R build_ios/CocinaHub.app Payload/
+          zip -r -q CocinaHub-iPad.ipa Payload
+          ls -lh CocinaHub-iPad.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CocinaHub-iPad-IPA
+          path: CocinaHub-iPad.ipa
+          retention-days: 90
